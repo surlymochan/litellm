@@ -22,7 +22,7 @@ Admins can opt out via two ``litellm`` globals (wired from proxy config):
 import asyncio
 import os
 import socket
-from ipaddress import IPv6Address, ip_address, ip_network
+from ipaddress import IPv4Address, IPv6Address, ip_address, ip_network
 from typing import Final, Protocol
 from urllib.parse import quote, urlparse, urlsplit, urlunparse
 
@@ -121,6 +121,31 @@ def is_local_host(host: str) -> bool:
     return is_loopback_host(host) or _normalized_host(host).endswith(".localhost")
 
 
+def _inet_aton_part(part: str) -> int | None:
+    if part.startswith("0x"):
+        digits: Final = part[2:]
+        return int(digits, 16) if digits and all(char in "0123456789abcdef" for char in digits) else None
+    if len(part) > 1 and part.startswith("0"):
+        return int(part, 8) if all(char in "01234567" for char in part) else None
+    return int(part) if part and all(char in "0123456789" for char in part) else None
+
+
+def _inet_aton_ipv4(host: str) -> IPv4Address | None:
+    """The IPv4 address the system resolver reads ``host`` as, in the shorthand forms
+    ``inet_aton`` accepts and ``ip_address`` rejects, such as ``127.1``, ``2130706433``,
+    ``0x7f000001``, and ``0177.0.0.1``, or None when it is not one of those forms."""
+    parts: Final = host.split(".")
+    if not 1 <= len(parts) <= 4:
+        return None
+    values: Final = tuple(_inet_aton_part(part) for part in parts)
+    if any(value is None for value in values):
+        return None
+    numbers: Final = tuple(value for value in values if value is not None)
+    if any(value > 255 for value in numbers[:-1]) or numbers[-1] >= 256 ** (5 - len(numbers)):
+        return None
+    return IPv4Address(sum(value << (8 * (3 - index)) for index, value in enumerate(numbers[:-1])) + numbers[-1])
+
+
 def is_loopback_host(host: str) -> bool:
     normalized: Final = _normalized_host(host)
     if normalized == "localhost":
@@ -128,7 +153,8 @@ def is_loopback_host(host: str) -> bool:
     try:
         address: Final = ip_address(normalized)
     except ValueError:
-        return False
+        shorthand: Final = _inet_aton_ipv4(normalized)
+        return shorthand is not None and (shorthand.is_loopback or shorthand.is_unspecified)
     effective: Final = address.ipv4_mapped if isinstance(address, IPv6Address) and address.ipv4_mapped else address
     return effective.is_loopback or effective.is_unspecified
 
