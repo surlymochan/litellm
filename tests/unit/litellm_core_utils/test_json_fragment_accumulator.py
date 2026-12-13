@@ -33,6 +33,49 @@ def test_could_close_json_looks_past_trailing_blank_fragments():
     assert accumulator.could_close_json() is True
 
 
+def test_could_close_json_stays_true_for_a_complete_value_left_behind_a_pop():
+    """Two envelopes arrive in one chunk and the caller emits the first, so
+    the second stays buffered. The next chunk is only the start of a third
+    envelope, and its last byte cannot close anything, but the buffered
+    second envelope is already complete and must not be held back until the
+    third one closes."""
+    accumulator = JSONFragmentAccumulator()
+    accumulator.append('{"a": 1}{"b": 2}')
+    assert accumulator.pop_next_value() == (True, {"a": 1})
+
+    accumulator.append('{"c":')
+
+    assert accumulator.could_close_json() is True
+    assert accumulator.pop_next_value() == (True, {"b": 2})
+
+
+def test_could_close_json_gate_resumes_once_the_leftover_tail_is_attempted():
+    """The leftover-tail allowance is spent on one attempt. Once the tail has
+    been tried and found incomplete, later fragments that cannot close a
+    value are gated again instead of reparsing the growing buffer."""
+    accumulator = JSONFragmentAccumulator()
+    accumulator.append('{"a": 1}{"b": 2}')
+    assert accumulator.pop_next_value() == (True, {"a": 1})
+    accumulator.append('{"c":')
+    assert accumulator.pop_next_value() == (True, {"b": 2})
+    assert accumulator.pop_next_value() == (False, None)
+
+    accumulator.append("3")
+
+    assert accumulator.could_close_json() is False
+    accumulator.append("}")
+    assert accumulator.could_close_json() is True
+    assert accumulator.pop_next_value() == (True, {"c": 3})
+
+
+def test_set_with_a_complete_value_before_a_partial_one_could_close():
+    accumulator = JSONFragmentAccumulator()
+    accumulator.set('{"a": 1}{"b":')
+
+    assert accumulator.could_close_json() is True
+    assert accumulator.pop_next_value() == (True, {"a": 1})
+
+
 def test_pop_next_value_on_empty_buffer_returns_false_without_touching_state():
     accumulator = JSONFragmentAccumulator()
     found, value = accumulator.pop_next_value()

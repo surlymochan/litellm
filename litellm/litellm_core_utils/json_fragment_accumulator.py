@@ -25,6 +25,7 @@ class JSONFragmentAccumulator:
         self._buffer: str = ""
         self._offset: int = 0
         self._could_close: bool = False
+        self._has_unattempted_tail: bool = False
 
     def __bool__(self) -> bool:
         return bool(self._chunks) or self._offset < len(self._buffer)
@@ -41,9 +42,12 @@ class JSONFragmentAccumulator:
         i.e. whether a JSON value could plausibly be complete. Tracked
         incrementally in `append` rather than rescanned here, so a run of
         blank keepalive fragments (e.g. from a malformed upstream stream)
-        can't make this, or the join+parse it gates, cost O(n^2).
+        can't make this, or the join+parse it gates, cost O(n^2). A tail left
+        behind by a successful pop also counts until it has been attempted,
+        since it may already hold a complete value even when a later fragment
+        of the value behind it does not end in a closing byte.
         """
-        return self._could_close
+        return self._could_close or self._has_unattempted_tail
 
     def _materialize(self) -> None:
         if not self._chunks:
@@ -72,11 +76,13 @@ class JSONFragmentAccumulator:
             start += 1
         if start >= length:
             self._offset = start
+            self._has_unattempted_tail = False
             return False, None
         decoder: Final = json.JSONDecoder()
         try:
             raw_value: Final = decoder.raw_decode(self._buffer, start)
         except json.JSONDecodeError:
+            self._has_unattempted_tail = False
             return False, None
         except (ValueError, RecursionError):
             return self._step_over_unconvertible_number(start)
@@ -96,11 +102,16 @@ class JSONFragmentAccumulator:
         self._offset = end_index
         if self._offset >= len(self._buffer):
             self._clear()
+            return
+        self._has_unattempted_tail = any(
+            not self._buffer[index].isspace() for index in range(self._offset, len(self._buffer))
+        )
 
     def _clear(self) -> None:
         self._buffer = ""
         self._offset = 0
         self._could_close = False
+        self._has_unattempted_tail = False
 
     def snapshot(self) -> str:
         self._materialize()
@@ -113,3 +124,4 @@ class JSONFragmentAccumulator:
         self._offset = 0
         stripped: Final = value.rstrip()
         self._could_close = bool(stripped) and stripped[-1] in ("}", "]")
+        self._has_unattempted_tail = bool(stripped)
